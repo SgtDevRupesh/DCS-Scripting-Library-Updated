@@ -1,0 +1,132 @@
+---@meta tgfb
+---@diagnostic disable
+-- ---------------------------------------------------------------------------
+-- require("tgfb")  ->  everything at once.
+--
+-- Source of truth: src/main.cpp (luaopen_tgfb).
+--
+--     local TGFB = require("tgfb")
+--
+--     TGFB.Utils                 -- the toolbox      (== require("tgfb.Utils"))
+--     TGFB.Player                -- the player system (== require("tgfb.player"))
+--     TGFB.Poly                  -- the zone manager  (== require("tgfb.poly"))
+--     TGFB.RNG                   -- the randomness source (== require("tgfb.rng"))
+--     TGFB.AStar                 -- the front-line path finder (== require("tgfb.astar"))
+--     TGFB.Vector                -- == Utils.Math.Vector == require("tgfb.vector")
+--     TGFB.Spline                -- == Utils.Math.Spline == require("tgfb.spline")
+--     TGFB.setup()               -- every module back at its OG global
+--     TGFB.Dump_DB(dir)          -- the live DCS database out as Lua files
+--
+-- Utils is opened FIRST: its own opener pulls Vector and Spline up (Vector
+-- before Spline, since Spline hands its points back as Vec userdata) and mounts
+-- them under Utils.Math. The tables here are those very tables, not copies.
+--
+-- Every module pins itself in the Lua registry, so a second require hands the
+-- SAME table back rather than re-registering anything.
+--
+-- ---------------------------------------------------------------------------
+-- The modules the DLL exports
+-- ---------------------------------------------------------------------------
+--   require("tgfb")         this file            -- root, opens Utils + player
+--   require("tgfb.Utils")   API/utils.lua        -- the toolbox
+--   require("tgfb.utils")   API/utils_lowercase.lua -- the same table, lower-case name
+--   require("tgfb.vector")  API/vector.lua       -- the Vec usertype
+--   require("tgfb.spline")  API/spline.lua       -- the Spline usertype
+--   require("tgfb.player")  API/player.lua       -- players + the dynamic menus
+--   require("tgfb.poly")    API/poly.lua         -- the Poly_manager zone class
+--   require("tgfb.rng")     API/rng.lua          -- the randomness source
+--   require("tgfb.astar")   API/astar.lua        -- the front-line path finder
+--   require("tgfb.debug")   API/debug.lua        -- benchmarks / diagnostics
+--
+-- How these annotation files are written (naming, regions, where ---@generic
+-- earns its keep): reference/meta/CONVENTIONS.md.
+--
+-- NOT opened here: require("tgfb.debug"), which is a dev tool.
+--
+-- setup() does NOT run tgfb.rng's: it has no OG global to go back to (the OG
+-- rolled math.random / mist.random inline), so its setup() is a no-op. The
+-- table is on TGFB.RNG either way.
+--
+-- There is no spawn module to require. The spawn system is native C++
+-- (Utils::Spawn, src/Modules/Tools/modules/Spawning/) and its binding is part
+-- of the TOOLBOX: Utils.Spawn carries the spawn classes (API/spawn.lua), the
+-- tasking system and the two DB tables DCS_DB fills.
+--
+-- Nor is there a culling module. Same arrangement: native C++
+-- (Utils::CULLING, src/Modules/Tools/modules/AI/Culling/), reached as
+-- Utils.Culling (API/culling.lua). Opening the toolbox patches the DCS class
+-- tables for it, which is why it has to happen before any mission script runs
+-- -- but nothing is culled until Utils.Culling.Start() is called.
+--
+-- In the GUI / hook state none of this opens -- there is no mission to attach
+-- to -- and require("tgfb") hands back a table carrying Dump_DB and nothing
+-- else. tgfb.rng is the one module that also opens there, being pure math.
+--
+-- ---------------------------------------------------------------------------
+
+---@class TGFB
+---@field Utils TGFB.Utils
+---@field Player TGFB.PlayerModule
+---@field Poly TGFB.PolyLib
+---@field RNG TGFB.RNGModule
+---@field AStar TGFB.AStarLib
+---@field Front_line { A_star: TGFB.AStarLib, MAP: TGFB.AStar.MAPLib }  filled by setup()
+---@field Log TGFB.Log  the DLL's log verbosity -- the SAME table as Utils.Log, and one of only two fields in a GUI / hook state. See API/log.lua
+---@field Dump_DB fun(dir?: string): boolean, string  the other field a GUI / hook state gets
+---@field Vector TGFB.VecLib
+---@field Spline TGFB.SplineLib
+---@field DEBUG boolean  the OG TGFB.DEBUG gate -- live once setup() has run
+local TGFB = {}
+
+---Every module back at its OG global, in one call:
+---
+---     require("tgfb").setup()
+---
+---     Utils / Color                                     <- tgfb.Utils
+---     Utils.Math.Vector / .Spline                       <- tgfb.vector / .spline
+---     Player_Handeler / GameInfoDB / Player_Menu_system  <- tgfb.player
+---     Poly_manager                                      <- tgfb.poly
+---     TGFB.Front_line.A_star / .MAP                     <- tgfb.astar
+---     TGFB                                              <- this very table
+---
+---The global `TGFB` becomes this module table, so the OG namespace and the
+---require() result are one thing: TGFB.DEBUG is the live gate the player module
+---bridges, and TGFB.Utils / .Player / .Vector / .Spline sit next to it. An
+---existing TGFB global is merged into, not replaced (the OG's `or {}`).
+---
+---NOT called: tgfb.rng and tgfb.debug, neither of which has an OG place at all.
+---TGFB.RNG is still the module table -- reach it there, or by require("tgfb.rng").
+---@return TGFB self
+function TGFB.setup() end
+
+---Write the LIVE unit / weapon database back out as the two OG Lua files:
+---
+---     1) Unit_DB.lua
+---     2) Payload_DB.lua
+---     3) Tasking_DB.lua
+---     __DCS_VERSION__.lua      (the version sidecar)
+---
+---An inspection tool. The database DCS_DB reads out of the GUI state every
+---launch is the one the spawn system actually runs on; this dumps it in the OG
+---`db/` format. Nothing reads the files back, so write them wherever you want
+---to read them.
+---
+---The third file is a different animal: the tasking system has no data to
+---ship, only shapes, so "3) Tasking_DB.lua" is a pure ---@meta stub. It carries
+---every DCS action as a @class, the CALL each factory is (what it takes, what
+---it hands back), a class per table the tasking system builds -- down to
+---[group type][task][action kind], which is the Mission Editor's own
+---availability table -- and the wrapper / enum / Info shapes beside them.
+---
+---Put it somewhere on the workspace library path and the editor completes
+---tasks the way the ME greys them, arguments included. It names no global and
+---no module path, only types, so it fits wherever the toolbox is mounted.
+---
+---Fails when the Scripts/Hooks script never ran, because then there is no live
+---database to dump -- and no fallback either.
+---@param dir? string  where to write; defaults to the directory tgfb.dll sits in
+---@return boolean ok
+---@return string where_or_reason  the directory written to, or why it failed
+function TGFB.Dump_DB(dir) end
+
+return TGFB
